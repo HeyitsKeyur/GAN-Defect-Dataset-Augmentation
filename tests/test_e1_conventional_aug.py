@@ -197,3 +197,65 @@ def test_colab_verify_helpers_hyp_and_pipeline_inspection() -> None:
     assert len(info["albumentations_ops"]) == 2
     assert info["albumentations_ops"][0]["name"] == "Blur"
     assert info["albumentations_ops"][0]["p"] == 0.01
+
+
+def test_tensor_chw_to_pil_rgb_preserves_rgb_and_bgr_attr() -> None:
+    from scripts.verify_e1_ultralytics_colab import (
+        inspect_ultralytics_pipeline,
+        tensor_chw_to_pil_rgb,
+    )
+
+    class _ArrayBuf:
+        def __init__(self, width: int, height: int, rgb: tuple[int, int, int]) -> None:
+            self._raw = bytes(rgb) * (width * height)
+            self.__array_interface__ = {
+                "shape": (height, width, 3),
+                "strides": (width * 3, 3, 1),
+                "typestr": "|u1",
+                "data": self._raw,
+                "version": 3,
+            }
+
+        def tobytes(self) -> bytes:
+            return self._raw
+
+        def astype(self, _dtype: str) -> "_ArrayBuf":
+            return self
+
+    class _FakeTensor:
+        def permute(self, *_dims: int) -> "_FakeTensor":
+            return self
+
+        def cpu(self) -> "_FakeTensor":
+            return self
+
+        def numpy(self) -> _ArrayBuf:
+            return _ArrayBuf(2, 2, (10, 40, 220))
+
+    pil_img = tensor_chw_to_pil_rgb(_FakeTensor())
+    assert pil_img.mode == "RGB"
+    assert pil_img.size == (2, 2)
+    assert pil_img.getpixel((0, 0)) == (10, 40, 220)
+
+    class RandomFlip:
+        p = 0.5
+        direction = "horizontal"
+
+    class Format:
+        bgr = 0.0
+
+    class Compose:
+        def __init__(self, transforms: list[object]) -> None:
+            self.transforms = transforms
+
+    class MockDataset:
+        transforms = Compose([RandomFlip(), Format()])
+
+    info = inspect_ultralytics_pipeline(MockDataset())
+    assert info["transform_count"] == 2
+    assert info["pipeline_steps"][0]["name"] == "RandomFlip"
+    assert info["pipeline_steps"][0]["attrs"]["p"] == 0.5
+    assert info["pipeline_steps"][0]["attrs"]["direction"] == "horizontal"
+    assert info["pipeline_steps"][1]["name"] == "Format"
+    assert info["pipeline_steps"][1]["attrs"]["bgr"] == 0.0
+

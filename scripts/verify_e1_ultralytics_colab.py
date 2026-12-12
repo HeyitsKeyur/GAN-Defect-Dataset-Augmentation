@@ -58,6 +58,16 @@ def build_ultralytics_hyp_dict(cfg: BaselineExperimentConfig) -> dict[str, Any]:
     }
 
 
+def tensor_chw_to_pil_rgb(img_t: Any) -> Image.Image:
+    """Convert an Ultralytics Format CHW uint8 RGB tensor into a PIL RGB Image.
+
+    Note: Ultralytics Format._format_img() already converts BGR->RGB when bgr=0.0,
+    so no channel reversal ([:, :, ::-1]) must be applied here.
+    """
+    arr_hwc_rgb = img_t.permute(1, 2, 0).cpu().numpy().astype("uint8")
+    return Image.fromarray(arr_hwc_rgb, mode="RGB")
+
+
 def _flatten_transforms(transform_obj: Any) -> list[Any]:
     """Recursively flatten Ultralytics Compose pipelines into ordered transform instances."""
     if transform_obj is None:
@@ -83,7 +93,7 @@ def inspect_ultralytics_pipeline(dataset: Any) -> dict[str, Any]:
         for attr in (
             "degrees", "translate", "scale", "shear", "perspective",
             "hgain", "sgain", "vgain", "p", "direction", "imgsz", "border",
-            "bbox_format", "normalize",
+            "bgr", "bbox_format", "normalize",
         ):
             if hasattr(t, attr):
                 val = getattr(t, attr)
@@ -280,11 +290,8 @@ def run_colab_verification(
                         [(b.class_id, b.to_xyxy()) for b in orig_boxes],
                         [f"ORIGINAL ({tag})", f"{stem} | boxes={n_orig}"],
                     )
-                # Convert CHW BGR uint8 tensor back to PIL RGB
-                img_t = sample["img"]
-                arr_hwc_bgr = img_t.permute(1, 2, 0).cpu().numpy()
-                arr_hwc_rgb = arr_hwc_bgr[:, :, ::-1].astype("uint8")
-                aug_im = Image.fromarray(arr_hwc_rgb, mode="RGB")
+                # Ultralytics Format (bgr=0.0) already returns CHW RGB uint8 tensors
+                aug_im = tensor_chw_to_pil_rgb(sample["img"])
                 min_a = min(((x2 - x1) * (y2 - y1) for _, (x1, y1, x2, y2) in aug_xyxy_for_draw), default=0.0)
                 aug_panel = draw_annotated_panel(
                     aug_im,
@@ -358,10 +365,20 @@ def run_colab_verification(
         f"- **Dataset Verified:** Train ONLY (`{len(dataset)}` images, `{len(unique_empty_stems)}` empty-label negatives, `{raw_box_total_per_epoch}` boxes/epoch)",
         f"- **Stress-Test Passes:** `{total_image_passes}` image passes (`{empty_label_passes}` empty passes), `{post_box_total}` / `{expected_total_boxes}` boxes retained (`{report['summary']['box_retention_rate']*100:.2f}%`), `{invalid_coord_count}` invalid coords",
         "",
+        "## Live Ultralytics v8_transforms Pipeline Steps",
+        "| Order | Transform | Attributes / Effective Probabilities |",
+        "|---:|---|---|",
+    ]
+    for step in pipeline_info["pipeline_steps"]:
+        step_attrs = {k: v for k, v in step.get("attrs", {}).items() if k != "ops"}
+        md_lines.append(f"| {step['order']} | `{step['name']}` | `{step_attrs}` |")
+
+    md_lines.extend([
+        "",
         "## Live Albumentations Operations Detected",
         "| Transform | Probability (`p`) | Parameters |",
         "|---|---:|---|",
-    ]
+    ])
     for op in pipeline_info["albumentations_ops"]:
         extra = {k: v for k, v in op.items() if k not in ("name", "p")}
         md_lines.append(f"| `{op['name']}` | {op['p']} | `{extra}` |")
@@ -423,11 +440,15 @@ def main() -> int:
         num_epochs=args.epochs,
         seed=args.seed,
     )
+    print("=== ENVIRONMENT VERSIONS ===")
     print(json.dumps(report["environment"], indent=2))
-    print("\nPipeline Steps:", [s["name"] for s in report["pipeline_inspection"]["pipeline_steps"]])
-    print("Albumentations Ops:", report["pipeline_inspection"]["albumentations_ops"])
-    print("\nSummary:", json.dumps(report["summary"], indent=2))
-    print("\nPer-Class Stats:", json.dumps(report["per_class_stats"], indent=2))
+    print("\n=== LIVE ULTRALYTICS PIPELINE STEPS & EFFECTIVE PROBABILITIES ===")
+    for step in report["pipeline_inspection"]["pipeline_steps"]:
+        print(f"  [{step['order']:02d}] {step['name']}: {json.dumps(step['attrs'])}")
+    print("\n=== SUMMARY ===")
+    print(json.dumps(report["summary"], indent=2))
+    print("\n=== PER-CLASS STATS ===")
+    print(json.dumps(report["per_class_stats"], indent=2))
     print(f"\nSaved {len(report['saved_visual_panels'])} visual comparison panels to {args.output_dir / 'samples'}")
     return 0
 
