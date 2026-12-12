@@ -1,0 +1,64 @@
+# SolDef_AI Primary Side-View YOLOv8s E1 Expanded Conventional Augmentation Configuration
+# Experimental Control Note:
+# - All model, schedule, optimizer, seed, and split settings are locked identically to E0
+#   (configs/soldef_baseline_yolov8s.yaml).
+# - E0 already applied mild augmentation (fliplr=0.5, scale=0.1, translate=0.05, hsv_h=0.015,
+#   hsv_s=0.4, hsv_v=0.2). Therefore E1 evaluates EXPANDED conventional geometric and
+#   photometric augmentation rather than zero-augmentation vs. augmentation.
+# - Composite/synthetic operators (mosaic, mixup, copy_paste, erasing) remain strictly disabled (0.0).
+
+experiment_name: e1_conventional_aug
+dataset_name: soldef
+benchmark_name: primary_side_view
+data_dir: outputs/preprocessing/soldef/phase_d/detector
+split_manifest_dir: outputs/splits/soldef/phase1
+output_dir: outputs/experiments/e1_conventional_aug_yolov8s
+
+model:
+  model_family: yolov8
+  variant: s
+  weights: yolov8s.pt
+  pretrained: true
+  num_classes: 3
+  names:
+    0: exc_solder
+    1: spike
+    2: poor_solder
+
+schedule:
+  image_size: 640
+  batch_size: 16
+  fallback_batch_size: 8
+  epochs: 120
+  patience: 25
+  optimizer: SGD
+  momentum: 0.937
+  lr0: 0.01
+  lrf: 0.01
+  weight_decay: 0.0005
+  warmup_epochs: 3.0
+  warmup_momentum: 0.8
+  cos_lr: true
+  seed: 42
+  deterministic: true
+  device: "0"
+  workers: 2
+  save: true
+  save_period: -1
+  val: true
+
+augmentation:
+  fliplr: 0.5        # Retained horizontal flip (matches E0 parity; solder morphology valid; silkscreen text reversal acknowledged)
+  flipud: 0.0        # Disabled: upside-down solder joints violate gravity/pad geometry
+  degrees: 8.0       # +/- 8 deg rotation: mild camera/fixture tilt without severe spike box bloat
+  scale: 0.2         # +/- 20% scale [0.80, 1.20]: working-distance variation preserving tiny spikes
+  hsv_h: 0.015       # Tight hue jitter (+/- 1.5%): preserves metallic tin-lead solder appearance
+  hsv_s: 0.5         # Saturation [0.50, 1.50]: flux/mask/reflection variation
+  hsv_v: 0.35        # Brightness [0.65, 1.35]: ring-light illumination variation
+  translate: 0.1     # +/- 10% shift: safely within 140px vertical letterbox margins
+  shear: 0.0         # Disabled: shear distorts wetting contact angles
+  perspective: 0.0   # Disabled: projective warp distorts fillet geometry
+  mosaic: 0.0        # Strictly disabled: composite 4-image tiling excluded before E2 GAN arm
+  mixup: 0.0         # Strictly disabled: alpha blending creates phantom joints
+  copy_paste: 0.0    # Strictly disabled: synthetic pasting excluded before E2 GAN arm
+  erasing: 0.0       # Strictly disabled: cutout risks erasing small spike defects

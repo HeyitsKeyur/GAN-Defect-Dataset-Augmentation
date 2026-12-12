@@ -1,0 +1,332 @@
+{
+  "config_path": "configs/soldef_e1_conventional_aug_yolov8s.yaml",
+  "split_audited": "train_only (140 images, 256 boxes)",
+  "num_stress_epochs": 5,
+  "seed": 42,
+  "dataset_accounting": {
+    "unique_train_images": 140,
+    "unique_images_with_target_defects": 135,
+    "unique_empty_label_images_good_only": 5,
+    "empty_label_stems": [
+      "WIN_20220330_13_29_03_Pro",
+      "WIN_20220330_16_11_49_Pro",
+      "WIN_20220408_14_14_21_Pro",
+      "WIN_20220408_14_17_48_Pro",
+      "WIN_20220408_14_27_01_Pro"
+    ],
+    "unique_target_bounding_boxes": 256
+  },
+  "augmentation_params": {
+    "degrees": 8.0,
+    "translate": 0.1,
+    "scale": 0.2,
+    "hsv_h": 0.015,
+    "hsv_s": 0.5,
+    "hsv_v": 0.35,
+    "fliplr": 0.5,
+    "flipud": 0.0,
+    "mosaic": 0.0,
+    "mixup": 0.0,
+    "copy_paste": 0.0,
+    "erasing": 0.0
+  },
+  "summary": {
+    "total_augmented_image_passes": 700,
+    "empty_label_image_passes": 25,
+    "total_boxes_tested": 1280,
+    "invalid_norm_coords": 0,
+    "clipped_boxes": 0,
+    "dropped_by_ultralytics_filter": 0,
+    "box_retention_rate": 1.0
+  },
+  "per_class_stats": {
+    "spike": {
+      "total_boxes_tested": 480,
+      "dropped_by_ultralytics": 0,
+      "clipped_count": 0,
+      "min_new_w_px": 14.21,
+      "min_new_h_px": 19.41,
+      "min_clipped_area_px": 309.83,
+      "mean_area_inflation": 1.1471,
+      "max_area_inflation": 1.3731,
+      "mean_equivalent_box_iou": 0.8765,
+      "min_equivalent_box_iou": 0.7283,
+      "max_equivalent_box_iou": 0.9998,
+      "min_ultralytics_area_ratio": 0.6594
+    },
+    "exc_solder": {
+      "total_boxes_tested": 640,
+      "dropped_by_ultralytics": 0,
+      "clipped_count": 0,
+      "min_new_w_px": 50.49,
+      "min_new_h_px": 55.89,
+      "min_clipped_area_px": 2821.8,
+      "mean_area_inflation": 1.1403,
+      "max_area_inflation": 1.3148,
+      "mean_equivalent_box_iou": 0.8817,
+      "min_equivalent_box_iou": 0.7606,
+      "max_equivalent_box_iou": 0.9986,
+      "min_ultralytics_area_ratio": 0.6595
+    },
+    "poor_solder": {
+      "total_boxes_tested": 160,
+      "dropped_by_ultralytics": 0,
+      "clipped_count": 0,
+      "min_new_w_px": 50.77,
+      "min_new_h_px": 69.67,
+      "min_clipped_area_px": 3988.89,
+      "mean_area_inflation": 1.1412,
+      "max_area_inflation": 1.2805,
+      "mean_equivalent_box_iou": 0.881,
+      "min_equivalent_box_iou": 0.7809,
+      "max_equivalent_box_iou": 0.9998,
+      "min_ultralytics_area_ratio": 0.6868
+    }
+  },
+  "ultralytics_equivalence_notes": [
+    "Local preview uses Pillow (Image.Resampling.BILINEAR + ImageOps.mirror + additive HSV hue wraparound & s_lut[0]=0) to model Ultralytics 8.4.220 RandomPerspective + RandomHSV + RandomFlip.",
+    "Remaining differences vs Colab Ultralytics 8.4.220: (1) OpenCV cv2.warpAffine/BGR2HSV quantization vs Pillow, and (2) Ultralytics automatic Albumentations (Blur, MedianBlur, ToGray, CLAHE at p=0.01) active in Colab.",
+    "Direct Colab v8_transforms comparison on Ultralytics 8.4.220 is pending Colab execution (ultralytics is not installed in local .venv)."
+  ],
+  "representative_samples_selected": [
+    {
+      "stem": "WIN_20220330_13_29_21_Pro",
+      "tag": "smallest_spike"
+    },
+    {
+      "stem": "WIN_20220408_14_16_59_Pro",
+      "tag": "small_spike_with_exc"
+    },
+    {
+      "stem": "WIN_20220330_16_01_50_Pro",
+      "tag": "poor_solder_sample_1"
+    },
+    {
+      "stem": "WIN_20220330_16_15_27_Pro",
+      "tag": "poor_solder_sample_2"
+    },
+    {
+      "stem": "WIN_20220408_13_51_39_Pro_C11",
+      "tag": "verified_group_CS6_C0805_C11"
+    },
+    {
+      "stem": "WIN_20220330_16_12_31_Pro",
+      "tag": "nearest_x_boundary"
+    }
+  ],
+  "fliplr_preview_files": [
+    "outputs/preprocessing/soldef/e1_aug_preview/fliplr_check/fliplr_smallest_spike_WIN_20220330_13_29_21_Pro.png",
+    "outputs/preprocessing/soldef/e1_aug_preview/fliplr_check/fliplr_small_spike_with_exc_WIN_20220408_14_16_59_Pro.png",
+    "outputs/preprocessing/soldef/e1_aug_preview/fliplr_check/fliplr_poor_solder_sample_1_WIN_20220330_16_01_50_Pro.png",
+    "outputs/preprocessing/soldef/e1_aug_preview/fliplr_check/fliplr_poor_solder_sample_2_WIN_20220330_16_15_27_Pro.png",
+    "outputs/preprocessing/soldef/e1_aug_preview/fliplr_check/fliplr_verified_group_CS6_C0805_C11_WIN_20220408_13_51_39_Pro_C11.png",
+    "outputs/preprocessing/soldef/e1_aug_preview/fliplr_check/fliplr_nearest_x_boundary_WIN_20220330_16_12_31_Pro.png"
+  ],
+  "e1_preview_files": [
+    "outputs/preprocessing/soldef/e1_aug_preview/e1_samples/e1_smallest_spike_WIN_20220330_13_29_21_Pro_v1.png",
+    "outputs/preprocessing/soldef/e1_aug_preview/e1_samples/e1_smallest_spike_WIN_20220330_13_29_21_Pro_v2.png",
+    "outputs/preprocessing/soldef/e1_aug_preview/e1_samples/e1_small_spike_with_exc_WIN_20220408_14_16_59_Pro_v1.png",
+    "outputs/preprocessing/soldef/e1_aug_preview/e1_samples/e1_small_spike_with_exc_WIN_20220408_14_16_59_Pro_v2.png",
+    "outputs/preprocessing/soldef/e1_aug_preview/e1_samples/e1_poor_solder_sample_1_WIN_20220330_16_01_50_Pro_v1.png",
+    "outputs/preprocessing/soldef/e1_aug_preview/e1_samples/e1_poor_solder_sample_1_WIN_20220330_16_01_50_Pro_v2.png",
+    "outputs/preprocessing/soldef/e1_aug_preview/e1_samples/e1_poor_solder_sample_2_WIN_20220330_16_15_27_Pro_v1.png",
+    "outputs/preprocessing/soldef/e1_aug_preview/e1_samples/e1_poor_solder_sample_2_WIN_20220330_16_15_27_Pro_v2.png",
+    "outputs/preprocessing/soldef/e1_aug_preview/e1_samples/e1_verified_group_CS6_C0805_C11_WIN_20220408_13_51_39_Pro_C11_v1.png",
+    "outputs/preprocessing/soldef/e1_aug_preview/e1_samples/e1_verified_group_CS6_C0805_C11_WIN_20220408_13_51_39_Pro_C11_v2.png",
+    "outputs/preprocessing/soldef/e1_aug_preview/e1_samples/e1_nearest_x_boundary_WIN_20220330_16_12_31_Pro_v1.png",
+    "outputs/preprocessing/soldef/e1_aug_preview/e1_samples/e1_nearest_x_boundary_WIN_20220330_16_12_31_Pro_v2.png"
+  ],
+  "dropped_examples": [],
+  "worst_inflation_examples": [
+    {
+      "epoch": 5,
+      "stem": "WIN_20220408_14_11_46_Pro",
+      "class": "spike",
+      "angle_deg": 7.6519,
+      "scale": 1.0005,
+      "orig_wh": [
+        47.5,
+        19.69
+      ],
+      "new_wh": [
+        49.72,
+        25.85
+      ],
+      "orig_area_px": 935.17,
+      "transformed_area_px": 1285.36,
+      "inflation_vs_scaled": 1.3731,
+      "equivalent_box_iou": 0.7283
+    },
+    {
+      "epoch": 2,
+      "stem": "WIN_20220330_16_16_16_Pro",
+      "class": "spike",
+      "angle_deg": 7.008,
+      "scale": 0.9238,
+      "orig_wh": [
+        33.81,
+        87.5
+      ],
+      "new_wh": [
+        40.86,
+        84.04
+      ],
+      "orig_area_px": 2958.09,
+      "transformed_area_px": 3433.8,
+      "inflation_vs_scaled": 1.3602,
+      "equivalent_box_iou": 0.7352
+    },
+    {
+      "epoch": 4,
+      "stem": "WIN_20220408_14_13_37_Pro",
+      "class": "spike",
+      "angle_deg": -7.8591,
+      "scale": 1.0676,
+      "orig_wh": [
+        33.43,
+        68.44
+      ],
+      "new_wh": [
+        45.35,
+        77.26
+      ],
+      "orig_area_px": 2288.38,
+      "transformed_area_px": 3503.94,
+      "inflation_vs_scaled": 1.3434,
+      "equivalent_box_iou": 0.7444
+    },
+    {
+      "epoch": 1,
+      "stem": "WIN_20220330_16_04_53_Pro",
+      "class": "spike",
+      "angle_deg": 7.9379,
+      "scale": 1.0116,
+      "orig_wh": [
+        49.49,
+        95.88
+      ],
+      "new_wh": [
+        62.97,
+        102.97
+      ],
+      "orig_area_px": 4744.43,
+      "transformed_area_px": 6484.51,
+      "inflation_vs_scaled": 1.3356,
+      "equivalent_box_iou": 0.7487
+    },
+    {
+      "epoch": 5,
+      "stem": "WIN_20220330_16_16_16_Pro",
+      "class": "spike",
+      "angle_deg": 6.2363,
+      "scale": 0.832,
+      "orig_wh": [
+        33.81,
+        87.5
+      ],
+      "new_wh": [
+        35.87,
+        75.42
+      ],
+      "orig_area_px": 2958.09,
+      "transformed_area_px": 2705.41,
+      "inflation_vs_scaled": 1.3212,
+      "equivalent_box_iou": 0.7569
+    },
+    {
+      "epoch": 2,
+      "stem": "WIN_20220330_16_05_02_Pro",
+      "class": "spike",
+      "angle_deg": -7.3232,
+      "scale": 0.8075,
+      "orig_wh": [
+        50.0,
+        102.5
+      ],
+      "new_wh": [
+        50.6,
+        87.24
+      ],
+      "orig_area_px": 5124.99,
+      "transformed_area_px": 4413.98,
+      "inflation_vs_scaled": 1.3208,
+      "equivalent_box_iou": 0.7571
+    },
+    {
+      "epoch": 3,
+      "stem": "WIN_20220408_14_17_26_Pro",
+      "class": "spike",
+      "angle_deg": 7.2653,
+      "scale": 0.8276,
+      "orig_wh": [
+        41.56,
+        86.25
+      ],
+      "new_wh": [
+        43.15,
+        75.16
+      ],
+      "orig_area_px": 3584.75,
+      "transformed_area_px": 3242.89,
+      "inflation_vs_scaled": 1.3208,
+      "equivalent_box_iou": 0.7571
+    },
+    {
+      "epoch": 1,
+      "stem": "WIN_20220330_13_37_25_Pro",
+      "class": "exc_solder",
+      "angle_deg": 7.8761,
+      "scale": 1.1652,
+      "orig_wh": [
+        56.25,
+        98.26
+      ],
+      "new_wh": [
+        80.61,
+        122.4
+      ],
+      "orig_area_px": 5527.36,
+      "transformed_area_px": 9867.03,
+      "inflation_vs_scaled": 1.3148,
+      "equivalent_box_iou": 0.7606
+    },
+    {
+      "epoch": 4,
+      "stem": "WIN_20220330_16_03_53_Pro",
+      "class": "spike",
+      "angle_deg": 6.5059,
+      "scale": 0.983,
+      "orig_wh": [
+        46.39,
+        109.02
+      ],
+      "new_wh": [
+        57.45,
+        111.64
+      ],
+      "orig_area_px": 5057.66,
+      "transformed_area_px": 6414.19,
+      "inflation_vs_scaled": 1.3125,
+      "equivalent_box_iou": 0.7619
+    },
+    {
+      "epoch": 3,
+      "stem": "WIN_20220408_14_31_36_Pro",
+      "class": "exc_solder",
+      "angle_deg": 7.8305,
+      "scale": 1.1128,
+      "orig_wh": [
+        73.59,
+        125.47
+      ],
+      "new_wh": [
+        100.16,
+        149.48
+      ],
+      "orig_area_px": 9234.17,
+      "transformed_area_px": 14971.36,
+      "inflation_vs_scaled": 1.3093,
+      "equivalent_box_iou": 0.7638
+    }
+  ]
+}
