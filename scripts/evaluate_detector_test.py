@@ -11,9 +11,11 @@ STRICT QUARANTINE PROTOCOL:
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 from pathlib import Path
 import sys
+from typing import Any
 
 # Ensure repository root is on sys.path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -22,7 +24,330 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from src.data.validation.detector_dataset_validator import DetectorDatasetValidator
 from src.models.baseline_config import BaselineExperimentConfig
-from src.models.metrics_collector import MetricsCollector
+
+
+AP_EVAL_CONF = 0.001
+STANDARD_NMS_IOU = 0.7
+MATCHING_IOU_THRESHOLD = 0.50
+STANDARD_MAX_DET = 300
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp"}
+
+
+def compute_iou_xyxy(
+    box_a: tuple[float, float, float, float],
+    box_b: tuple[float, float, float, float],
+) -> float:
+    """Compute Intersection over Union between two xyxy boxes."""
+    x1 = max(box_a[0], box_b[0])
+    y1 = max(box_a[1], box_b[1])
+    x2 = min(box_a[2], box_b[2])
+    y2 = min(box_a[3], box_b[3])
+
+    inter_w = max(0.0, x2 - x1)
+    inter_h = max(0.0, y2 - y1)
+    inter_area = inter_w * inter_h
+    if inter_area <= 0.0:
+        return 0.0
+
+    area_a = max(0.0, box_a[2] - box_a[0]) * max(0.0, box_a[3] - box_a[1])
+    area_b = max(0.0, box_b[2] - box_b[0]) * max(0.0, box_b[3] - box_b[1])
+    union_area = area_a + area_b - inter_area
+    return (inter_area / union_area) if union_area > 0.0 else 0.0
+
+
+def load_yolo_gt_boxes(label_path: Path) -> list[tuple[int, float, float, float, float]]:
+    """Load YOLO normalized labels as (class_id, x1, y1, x2, y2) in [0, 1] coordinates."""
+    if not label_path.is_file():
+        return []
+    boxes: list[tuple[int, float, float, float, float]] = []
+    for raw_line in label_path.read_text(encoding="utf-8").splitlines():
+        parts = raw_line.strip().split()
+        if len(parts) < 5:
+            continue
+        cls_id = int(float(parts[0]))
+        xc, yc, w, h = float(parts[1]), float(parts[2]), float(parts[3]), float(parts[4])
+        boxes.append((cls_id, xc - w / 2.0, yc - h / 2.0, xc + w / 2.0, yc + h / 2.0))
+    return boxes
+
+
+def evaluate_operating_point_iou50(
+    predictions_by_stem: dict[str, list[tuple[int, float, float, float, float, float]]],
+    ground_truth_by_stem: dict[str, list[tuple[int, float, float, float, float]]],
+    class_names: dict[int, str],
+    iou_threshold: float = MATCHING_IOU_THRESHOLD,
+    conf_threshold: float = 0.25,
+) -> dict[str, Any]:
+    """Compute exact per-class, macro, and micro P/R/F1 at a fixed threshold using greedy IoU matching."""
+    counts: dict[int, dict[str, int]] = {
+        cid: {"tp": 0, "fp": 0, "fn": 0, "support": 0} for cid in class_names
+    }
+
+    all_stems = sorted(set(ground_truth_by_stem.keys()) | set(predictions_by_stem.keys()))
+    for stem in all_stems:
+        gt_all = ground_truth_by_stem.get(stem, [])
+        pred_all = predictions_by_stem.get(stem, [])
+
+        for cid in class_names:
+            gt_cls = [b[1:] for b in gt_all if b[0] == cid]
+            pred_cls = sorted(
+                [p for p in pred_all if p[0] == cid and p[1] >= conf_threshold],
+                key=lambda item: item[1],
+                reverse=True,
+            )
+            counts[cid]["support"] += len(gt_cls)
+            matched_gt: set[int] = set()
+
+            for _cls, _conf, x1, y1, x2, y2 in pred_cls:
+                best_iou = 0.0
+                best_idx = -1
+                for idx, gt_box in enumerate(gt_cls):
+                    if idx in matched_gt:
+                        continue
+                    iou = compute_iou_xyxy((x1, y1, x2, y2), gt_box)
+                    if iou >= iou_threshold and iou > best_iou:
+                        best_iou = iou
+                        best_idx = idx
+                if best_idx >= 0:
+                    matched_gt.add(best_idx)
+                    counts[cid]["tp"] += 1
+                else:
+                    counts[cid]["fp"] += 1
+
+            counts[cid]["fn"] += len(gt_cls) - len(matched_gt)
+
+    per_class: dict[str, dict[str, Any]] = {}
+    p_list: list[float] = []
+    r_list: list[float] = []
+    f1_list: list[float] = []
+    total_tp = 0
+    total_fp = 0
+    total_fn = 0
+
+    for cid, cname in class_names.items():
+        tp = counts[cid]["tp"]
+        fp = counts[cid]["fp"]
+        fn = counts[cid]["fn"]
+        support = counts[cid]["support"]
+        total_tp += tp
+        total_fp += fp
+        total_fn += fn
+
+        p = (tp / (tp + fp)) if (tp + fp) > 0 else 0.0
+        r = (tp / (tp + fn)) if (tp + fn) > 0 else 0.0
+        f1 = (2.0 * p * r / (p + r)) if (p + r) > 0 else 0.0
+        p_list.append(p)
+        r_list.append(r)
+        f1_list.append(f1)
+
+        per_class[cname] = {
+            "class_id": cid,
+            "precision": round(p, 4),
+            "recall": round(r, 4),
+            "f1": round(f1, 4),
+            "tp": tp,
+            "fp": fp,
+            "fn": fn,
+            "support_instances": support,
+        }
+
+    n_cls = len(class_names) or 1
+    macro_p = sum(p_list) / n_cls
+    macro_r = sum(r_list) / n_cls
+    macro_f1 = sum(f1_list) / n_cls
+
+    micro_p = (total_tp / (total_tp + total_fp)) if (total_tp + total_fp) > 0 else 0.0
+    micro_r = (total_tp / (total_tp + total_fn)) if (total_tp + total_fn) > 0 else 0.0
+    micro_f1 = (2.0 * micro_p * micro_r / (micro_p + micro_r)) if (micro_p + micro_r) > 0 else 0.0
+
+    return {
+        "per_class": per_class,
+        "macro": {
+            "precision": round(macro_p, 4),
+            "recall": round(macro_r, 4),
+            "f1": round(macro_f1, 4),
+        },
+        "micro": {
+            "precision": round(micro_p, 4),
+            "recall": round(micro_r, 4),
+            "f1": round(micro_f1, 4),
+            "tp": total_tp,
+            "fp": total_fp,
+            "fn": total_fn,
+        },
+    }
+
+
+def _extract_max_f1_threshold(ap_results: Any) -> float | None:
+    """Best-effort extraction of Ultralytics' F1-maximizing confidence threshold from Pass 1."""
+    try:
+        box = ap_results.box
+        curves = getattr(box, "curves_results", None)
+        if curves and len(curves) > 0:
+            f1_curve = curves[0]  # F1-Confidence curve: [px_grid, y_per_class, ...]
+            x_grid = f1_curve[0]
+            y_vals = f1_curve[1]
+            if len(y_vals) > 0:
+                mean_f1_curve = y_vals.mean(axis=0) if hasattr(y_vals, "mean") else y_vals[0]
+                best_idx = int(mean_f1_curve.argmax())
+                return round(float(x_grid[best_idx]), 4)
+    except Exception:
+        pass
+    return None
+
+
+def run_dual_pass_evaluation(
+    model: Any,
+    eval_yaml_path: Path,
+    split_imgs: Path,
+    split_labels_dir: Path,
+    config: BaselineExperimentConfig,
+    eval_split: str,
+    conf_threshold: float,
+    device: str,
+    output_dir: Path,
+) -> dict[str, Any]:
+    """Execute Pass 1 (conf=0.001 AP/mAP) and Pass 2 (fixed conf=0.25, IoU=0.50 P/R/F1)."""
+    # Pass 1: Full-spectrum AP/mAP evaluation
+    ap_results = model.val(
+        data=str(eval_yaml_path),
+        split="val",
+        imgsz=config.schedule.image_size,
+        conf=AP_EVAL_CONF,
+        iou=STANDARD_NMS_IOU,
+        max_det=STANDARD_MAX_DET,
+        classes=None,
+        agnostic_nms=False,
+        augment=False,
+        half=False,
+        rect=False,
+        device=device,
+        plots=False,
+        project=str(output_dir.parent),
+        name=f"{eval_split}_evaluation_ap",
+        exist_ok=True,
+    )
+
+    map50 = float(ap_results.box.map50) if hasattr(ap_results, "box") else 0.0
+    map50_95 = float(ap_results.box.map) if hasattr(ap_results, "box") else 0.0
+    max_f1_mp = float(ap_results.box.mp) if hasattr(ap_results, "box") else 0.0
+    max_f1_mr = float(ap_results.box.mr) if hasattr(ap_results, "box") else 0.0
+    max_f1_val = (2.0 * max_f1_mp * max_f1_mr / (max_f1_mp + max_f1_mr)) if (max_f1_mp + max_f1_mr) > 0 else 0.0
+    max_f1_conf = _extract_max_f1_threshold(ap_results)
+
+    ap50_arr = getattr(ap_results.box, "ap50", None) if hasattr(ap_results, "box") else None
+    ap_arr = getattr(ap_results.box, "maps", None) if hasattr(ap_results, "box") else None
+
+    # Pass 2: Fixed operating-point evaluation at conf_threshold (e.g. 0.25) with IoU=0.50
+    pred_results = model.predict(
+        source=str(split_imgs),
+        imgsz=config.schedule.image_size,
+        conf=conf_threshold,
+        iou=STANDARD_NMS_IOU,
+        max_det=STANDARD_MAX_DET,
+        classes=None,
+        agnostic_nms=False,
+        augment=False,
+        half=False,
+        rect=False,
+        device=device,
+        verbose=False,
+    )
+
+    predictions_by_stem: dict[str, list[tuple[int, float, float, float, float, float]]] = {}
+    for res in pred_results:
+        stem = Path(res.path).stem
+        preds: list[tuple[int, float, float, float, float, float]] = []
+        boxes = getattr(res, "boxes", None)
+        if boxes is not None and len(boxes) > 0:
+            cls_list = boxes.cls.tolist()
+            conf_list = boxes.conf.tolist()
+            xyxyn_list = boxes.xyxyn.tolist()
+            for cid_f, c_score, coords in zip(cls_list, conf_list, xyxyn_list):
+                preds.append((int(cid_f), float(c_score), float(coords[0]), float(coords[1]), float(coords[2]), float(coords[3])))
+        predictions_by_stem[stem] = preds
+
+    ground_truth_by_stem: dict[str, list[tuple[int, float, float, float, float]]] = {}
+    for img_path in sorted(split_imgs.glob("*")):
+        if img_path.is_file() and img_path.suffix.lower() in IMAGE_EXTENSIONS:
+            ground_truth_by_stem[img_path.stem] = load_yolo_gt_boxes(split_labels_dir / f"{img_path.stem}.txt")
+
+    op_metrics = evaluate_operating_point_iou50(
+        predictions_by_stem=predictions_by_stem,
+        ground_truth_by_stem=ground_truth_by_stem,
+        class_names=config.model.names,
+        iou_threshold=MATCHING_IOU_THRESHOLD,
+        conf_threshold=conf_threshold,
+    )
+
+    classes_report: dict[str, dict[str, Any]] = {}
+    for cid, cname in config.model.names.items():
+        c_ap50 = float(ap50_arr[cid]) if ap50_arr is not None and len(ap50_arr) > cid else 0.0
+        c_ap = float(ap_arr[cid]) if ap_arr is not None and len(ap_arr) > cid else 0.0
+        c_op = op_metrics["per_class"][cname]
+        caveat = None
+        if cname == "poor_solder":
+            caveat = (
+                f"Small sample minority class ({c_op['support_instances']} instances in {eval_split}); "
+                "metrics are exploratory and subject to high variance."
+            )
+        classes_report[cname] = {
+            "class_id": cid,
+            "class_name": cname,
+            "ap50": round(c_ap50, 4),
+            "ap50_95": round(c_ap, 4),
+            "precision_at_025": c_op["precision"],
+            "recall_at_025": c_op["recall"],
+            "f1_at_025": c_op["f1"],
+            "tp": c_op["tp"],
+            "fp": c_op["fp"],
+            "fn": c_op["fn"],
+            "support_instances": c_op["support_instances"],
+            "statistical_caveat": caveat,
+        }
+
+    return {
+        "experiment_name": config.experiment_name,
+        "split_evaluated": eval_split,
+        "evaluation_protocol": {
+            "ap_pass_conf": AP_EVAL_CONF,
+            "operating_point_conf": round(conf_threshold, 4),
+            "nms_iou": STANDARD_NMS_IOU,
+            "matching_iou": MATCHING_IOU_THRESHOLD,
+            "image_size": config.schedule.image_size,
+            "max_det": STANDARD_MAX_DET,
+            "classes_filter": None,
+            "agnostic_nms": False,
+            "augment": False,
+            "half": False,
+            "rect": False,
+        },
+        "map50": round(map50, 4),
+        "map50_95": round(map50_95, 4),
+        "macro_precision_at_025": op_metrics["macro"]["precision"],
+        "macro_recall_at_025": op_metrics["macro"]["recall"],
+        "macro_f1_at_025": op_metrics["macro"]["f1"],
+        "macro_avg": {
+            "precision_at_025": op_metrics["macro"]["precision"],
+            "recall_at_025": op_metrics["macro"]["recall"],
+            "f1_at_025": op_metrics["macro"]["f1"],
+        },
+        "micro_avg": {
+            "precision_at_025": op_metrics["micro"]["precision"],
+            "recall_at_025": op_metrics["micro"]["recall"],
+            "f1_at_025": op_metrics["micro"]["f1"],
+            "tp": op_metrics["micro"]["tp"],
+            "fp": op_metrics["micro"]["fp"],
+            "fn": op_metrics["micro"]["fn"],
+        },
+        "ultralytics_max_f1_operating_point": {
+            "confidence_threshold": max_f1_conf,
+            "precision": round(max_f1_mp, 4),
+            "recall": round(max_f1_mr, 4),
+            "f1": round(max_f1_val, 4),
+            "note": "Reference only from Pass 1 (conf=0.001); NOT fixed at 0.25.",
+        },
+        "classes": classes_report,
+    }
 
 
 def parse_args() -> argparse.Namespace:
@@ -135,73 +460,64 @@ def main() -> int:
         print("[ERROR] Ultralytics is not installed. Please install: pip install ultralytics", file=sys.stderr)
         return 1
 
-    print(f"[EVALUATION] Loading model and running inference on {eval_split} split...")
+    print(f"[EVALUATION] Loading model and running dual-pass evaluation on {eval_split} split...")
     model = YOLO(str(args.weights))
-    eval_results = model.val(
-        data=str(eval_yaml_path),
-        split="val",  # Points to target split in eval_yaml_path
-        imgsz=config.schedule.image_size,
-        conf=args.conf_threshold,
+    split_labels_dir = data_dir / eval_split / "labels"
+    report = run_dual_pass_evaluation(
+        model=model,
+        eval_yaml_path=eval_yaml_path,
+        split_imgs=data_dir / eval_split / "images",
+        split_labels_dir=split_labels_dir,
+        config=config,
+        eval_split=eval_split,
+        conf_threshold=args.conf_threshold,
         device=args.device,
-        project=str(output_dir.parent),
-        name=f"{eval_split}_evaluation",
-        exist_ok=True,
+        output_dir=output_dir,
     )
 
-    # Extract metrics
-    map50 = float(eval_results.box.map50) if hasattr(eval_results, "box") else 0.0
-    map50_95 = float(eval_results.box.map) if hasattr(eval_results, "box") else 0.0
-    mean_p = float(eval_results.box.mp) if hasattr(eval_results, "box") else 0.0
-    mean_r = float(eval_results.box.mr) if hasattr(eval_results, "box") else 0.0
+    metrics_json_path = output_dir / f"{eval_split}_metrics.json"
+    metrics_json_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
 
-    # Extract per-class metrics if available
-    class_metrics = {}
-    if hasattr(eval_results, "box"):
-        box = eval_results.box
-        p_arr = getattr(box, "p", None)
-        r_arr = getattr(box, "r", None)
-        ap50_arr = getattr(box, "ap50", None)
-        ap_arr = getattr(box, "maps", None)
-
-        for cid, cname in config.model.names.items():
-            c_dict = {}
-            if p_arr is not None and len(p_arr) > cid:
-                c_dict["precision"] = float(p_arr[cid])
-            if r_arr is not None and len(r_arr) > cid:
-                c_dict["recall"] = float(r_arr[cid])
-            if ap50_arr is not None and len(ap50_arr) > cid:
-                c_dict["ap50"] = float(ap50_arr[cid])
-            if ap_arr is not None and len(ap_arr) > cid:
-                c_dict["ap50_95"] = float(ap_arr[cid])
-            class_metrics[cname] = c_dict
-
-    summary = MetricsCollector.build_summary_report(
-        experiment_name=config.experiment_name,
-        split_name=eval_split,
-        map50=map50,
-        map50_95=map50_95,
-        mean_p=mean_p,
-        mean_r=mean_r,
-        optimal_conf=args.conf_threshold,
-        class_metrics=class_metrics,
-    )
-
-    summary.save_json(output_dir / f"{eval_split}_metrics.json")
-    summary.save_csv(output_dir / f"{eval_split}_per_class_metrics.csv")
+    metrics_csv_path = output_dir / f"{eval_split}_per_class_metrics.csv"
+    fieldnames = [
+        "class_id",
+        "class_name",
+        "ap50",
+        "ap50_95",
+        "precision_at_025",
+        "recall_at_025",
+        "f1_at_025",
+        "tp",
+        "fp",
+        "fn",
+        "support_instances",
+        "statistical_caveat",
+    ]
+    with open(metrics_csv_path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        for c_dict in report["classes"].values():
+            writer.writerow(c_dict)
 
     print("-" * 75)
     print(f"[{eval_split.upper()} EVALUATION COMPLETE] Results exported to: {output_dir}")
-    print(f"  mAP@0.50:      {summary.map50:.4f}")
-    print(f"  mAP@0.50:0.95: {summary.map50_95:.4f}")
-    print(f"  Mean Precision:{summary.mean_precision:.4f}")
-    print(f"  Mean Recall:   {summary.mean_recall:.4f}")
-    print(f"  Mean F1:       {summary.mean_f1:.4f}")
+    print(f"  Pass 1 (conf={AP_EVAL_CONF}, full PR): mAP@0.50={report['map50']:.4f}, mAP@0.50:0.95={report['map50_95']:.4f}")
+    print(
+        f"  Pass 2 (conf={args.conf_threshold}, IoU={MATCHING_IOU_THRESHOLD:.2f}, Macro): "
+        f"P={report['macro_precision_at_025']:.4f}, R={report['macro_recall_at_025']:.4f}, F1={report['macro_f1_at_025']:.4f}"
+    )
+    micro = report["micro_avg"]
+    print(
+        f"  Pass 2 (conf={args.conf_threshold}, IoU={MATCHING_IOU_THRESHOLD:.2f}, Micro): "
+        f"P={micro['precision_at_025']:.4f}, R={micro['recall_at_025']:.4f}, F1={micro['f1_at_025']:.4f} "
+        f"(TP={micro['tp']}, FP={micro['fp']}, FN={micro['fn']})"
+    )
     print("  Per-Class Breakdown:")
-    for cname, cm in summary.classes.items():
+    for cname, cm in report["classes"].items():
         print(
-            f"    - {cname:12s} (n={cm.support_instances:2d}): "
-            f"P={cm.precision:.4f}, R={cm.recall:.4f}, F1={cm.f1_score:.4f}, "
-            f"mAP50={cm.ap50:.4f}, mAP50-95={cm.ap50_95:.4f}"
+            f"    - {cname:12s} (n={cm['support_instances']:2d}): "
+            f"P@0.25={cm['precision_at_025']:.4f}, R@0.25={cm['recall_at_025']:.4f}, F1@0.25={cm['f1_at_025']:.4f}, "
+            f"mAP50={cm['ap50']:.4f}, mAP50-95={cm['ap50_95']:.4f}"
         )
     print("=" * 75)
     return 0
