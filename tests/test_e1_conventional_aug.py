@@ -324,3 +324,203 @@ def test_e1_config_parity_with_e0_and_eval_split_cli(tmp_path: Path) -> None:
     assert len(env_meta["config_hash"]["source_yaml_sha256"]) == 64
 
 
+def test_dual_pass_evaluation_ap_and_fixed_operating_point(tmp_path: Path) -> None:
+    from scripts.evaluate_detector_test import (
+        AP_EVAL_CONF,
+        MATCHING_IOU_THRESHOLD,
+        STANDARD_NMS_IOU,
+        run_dual_pass_evaluation,
+    )
+    from src.models.baseline_config import BaselineExperimentConfig
+
+    repo_root = Path(__file__).resolve().parent.parent
+    cfg = BaselineExperimentConfig.load(repo_root / "configs" / "soldef_e1_conventional_aug_yolov8s.yaml")
+
+    imgs_dir = tmp_path / "val" / "images"
+    labels_dir = tmp_path / "val" / "labels"
+    imgs_dir.mkdir(parents=True)
+    labels_dir.mkdir(parents=True)
+    (imgs_dir / "img1.jpg").write_bytes(b"fake")
+    (imgs_dir / "img2.jpg").write_bytes(b"fake")
+    # img1: exc_solder (0) + spike (1); img2: poor_solder (2)
+    (labels_dir / "img1.txt").write_text("0 0.5 0.5 0.2 0.2\n1 0.2 0.2 0.1 0.1\n", encoding="utf-8")
+    (labels_dir / "img2.txt").write_text("2 0.7 0.7 0.2 0.2\n", encoding="utf-8")
+
+    class _FakeTensorList:
+        def __init__(self, data: list[Any]) -> None:
+            self._data = data
+
+        def tolist(self) -> list[Any]:
+            return self._data
+
+    class _FakeBoxes:
+        def __init__(self, rows: list[tuple[int, float, list[float]]]) -> None:
+            self.cls = _FakeTensorList([r[0] for r in rows])
+            self.conf = _FakeTensorList([r[1] for r in rows])
+            self.xyxyn = _FakeTensorList([r[2] for r in rows])
+
+        def __len__(self) -> int:
+            return len(self.cls._data)
+
+    class _FakePredResult:
+        def __init__(self, path: Path, rows: list[tuple[int, float, list[float]]]) -> None:
+            self.path = str(path)
+            self.boxes = _FakeBoxes(rows)
+
+    class _FakeBoxMetrics:
+        map50 = 0.801
+        map = 0.560
+        mp = 0.99  # Deliberately distinct from fixed-threshold P@0.25
+        mr = 0.99  # Deliberately distinct from fixed-threshold R@0.25
+        ap50 = [0.90, 0.70, 0.80]
+        maps = [0.65, 0.45, 0.58]
+
+    class _FakeValResult:
+        box = _FakeBoxMetrics()
+
+    class _FakeModel:
+        def __init__(self) -> None:
+            self.val_calls: list[dict[str, Any]] = []
+            self.predict_calls: list[dict[str, Any]] = []
+
+        def val(self, **kwargs: Any) -> _FakeValResult:
+            self.val_calls.append(kwargs)
+            return _FakeValResult()
+
+        def predict(self, **kwargs: Any) -> list[_FakePredResult]:
+            self.predict_calls.append(kwargs)
+            # img1: 1 TP exc_solder, 1 FP exc_solder (low IoU), 0 spike (1 FN)
+            # img2: 1 TP poor_solder
+            return [
+                _FakePredResult(
+                    imgs_dir / "img1.jpg",
+                    [
+                        (0, 0.80, [0.4, 0.4, 0.6, 0.6]),
+                        (0, 0.30, [0.0, 0.0, 0.1, 0.1]),
+                    ],
+                ),
+                _FakePredResult(
+                    imgs_dir / "img2.jpg",
+                    [
+                        (2, 0.60, [0.6, 0.6, 0.8, 0.8]),
+                    ],
+                ),
+            ]
+
+    fake_model = _FakeModel()
+    out_dir = tmp_path / "metrics"
+    out_dir.mkdir(parents=True)
+
+    report = run_dual_pass_evaluation(
+        model=fake_model,
+        eval_yaml_path=tmp_path / "val_eval_dataset.yaml",
+        split_imgs=imgs_dir,
+        split_labels_dir=labels_dir,
+        config=cfg,
+        eval_split="val",
+        conf_threshold=0.25,
+        device="cpu",
+        output_dir=out_dir,
+    )
+
+    # 1. Pass 1 uses conf=0.001, standardized iou=0.7, rect=False
+    assert len(fake_model.val_calls) == 1
+    assert fake_model.val_calls[0]["conf"] == AP_EVAL_CONF == 0.001
+    assert fake_model.val_calls[0]["iou"] == STANDARD_NMS_IOU == 0.7
+    assert fake_model.val_calls[0]["rect"] is False
+
+    # 2. Pass 2 uses conf=0.25, standardized iou=0.7, rect=False
+    assert len(fake_model.predict_calls) == 1
+    assert fake_model.predict_calls[0]["conf"] == 0.25
+    assert fake_model.predict_calls[0]["iou"] == STANDARD_NMS_IOU == 0.7
+    assert fake_model.predict_calls[0]["rect"] is False
+    for key in ("max_det", "classes", "agnostic_nms", "augment", "half", "rect", "iou", "imgsz"):
+        assert fake_model.val_calls[0][key] == fake_model.predict_calls[0][key]
+
+    # 3. AP/mAP from Pass 1; P/R/F1 from Pass 2 (IoU=0.50), NOT Pass 1 max-F1 (0.99)
+    assert report["map50"] == 0.801
+    assert report["map50_95"] == 0.56
+    assert report["macro_precision_at_025"] == 0.5
+    assert report["macro_recall_at_025"] == 0.6667
+    assert report["evaluation_protocol"]["matching_iou"] == MATCHING_IOU_THRESHOLD == 0.50
+    assert "optimal_confidence_threshold" not in report
+    assert report["ultralytics_max_f1_operating_point"]["precision"] == 0.99
+
+    # 4. Per-class mapping & macro/micro averages:
+    # exc_solder: TP=1, FP=1, FN=0 -> P=0.5, R=1.0, F1=0.6667
+    # spike:      TP=0, FP=0, FN=1 -> P=0.0, R=0.0, F1=0.0
+    # poor_solder:TP=1, FP=0, FN=0 -> P=1.0, R=1.0, F1=1.0
+    assert report["classes"]["exc_solder"]["precision_at_025"] == 0.5
+    assert report["classes"]["exc_solder"]["recall_at_025"] == 1.0
+    assert report["classes"]["exc_solder"]["ap50"] == 0.9
+    assert report["classes"]["spike"]["recall_at_025"] == 0.0
+    assert report["classes"]["spike"]["fn"] == 1
+    assert report["classes"]["poor_solder"]["f1_at_025"] == 1.0
+    assert report["macro_avg"]["precision_at_025"] == 0.5
+    assert report["macro_avg"]["recall_at_025"] == 0.6667
+    # Micro: TP=2, FP=1, FN=1 -> P=2/3=0.6667, R=2/3=0.6667, F1=0.6667
+    assert report["micro_avg"]["tp"] == 2
+    assert report["micro_avg"]["fp"] == 1
+    assert report["micro_avg"]["fn"] == 1
+    assert report["micro_avg"]["precision_at_025"] == 0.6667
+
+
+def test_operating_point_iou50_edge_cases() -> None:
+    from scripts.evaluate_detector_test import compute_iou_xyxy, evaluate_operating_point_iou50
+
+    class_names = {0: "exc_solder", 1: "spike", 2: "poor_solder"}
+
+    # 1. Exact IoU == 0.50 check:
+    # GT [0.0, 0.0, 0.2, 0.2] (area=0.04) vs Pred [0.0, 0.0, 0.2, 0.1] (area=0.02, inter=0.02, union=0.04 -> IoU=0.50)
+    assert compute_iou_xyxy((0.0, 0.0, 0.2, 0.2), (0.0, 0.0, 0.2, 0.1)) == 0.5
+
+    # 2. Duplicate/competing predictions, empty-label image FPs, exact conf=0.25, exact IoU=0.50:
+    gt = {
+        "dup_img": [(0, 0.1, 0.1, 0.3, 0.3)],
+        "compete_img": [(1, 0.0, 0.0, 0.2, 0.2), (1, 0.5, 0.5, 0.7, 0.7)],
+        "empty_img": [],
+        "boundary_img": [(2, 0.0, 0.0, 0.2, 0.2)],
+    }
+    preds = {
+        # Duplicate detections on 1 GT -> 1 TP, 1 FP
+        "dup_img": [
+            (0, 0.90, 0.1, 0.1, 0.3, 0.3),
+            (0, 0.70, 0.1, 0.1, 0.3, 0.3),
+        ],
+        # Competing detections: higher conf (0.80) has IoU=0.50 on GT#0, lower conf (0.60) has IoU=1.0 on GT#0 -> 0.80 wins GT#0, 0.60 becomes FP, GT#1 is FN
+        "compete_img": [
+            (1, 0.80, 0.0, 0.0, 0.2, 0.1),
+            (1, 0.60, 0.0, 0.0, 0.2, 0.2),
+        ],
+        # Empty-label image with false positive predictions
+        "empty_img": [
+            (0, 0.50, 0.4, 0.4, 0.6, 0.6),
+            (2, 0.30, 0.2, 0.2, 0.3, 0.3),
+        ],
+        # Confidence boundary: 0.2499 must be excluded, 0.25 exact with IoU=0.50 must match as TP
+        "boundary_img": [
+            (2, 0.2499, 0.0, 0.0, 0.2, 0.2),
+            (2, 0.25, 0.0, 0.0, 0.2, 0.1),
+        ],
+    }
+
+    res = evaluate_operating_point_iou50(preds, gt, class_names, iou_threshold=0.50, conf_threshold=0.25)
+
+    # exc_solder: dup_img (1 TP, 1 FP) + empty_img (1 FP) -> TP=1, FP=2, FN=0
+    assert res["per_class"]["exc_solder"]["tp"] == 1
+    assert res["per_class"]["exc_solder"]["fp"] == 2
+    assert res["per_class"]["exc_solder"]["fn"] == 0
+
+    # spike: compete_img (1 TP, 1 FP, 1 FN) -> TP=1, FP=1, FN=1
+    assert res["per_class"]["spike"]["tp"] == 1
+    assert res["per_class"]["spike"]["fp"] == 1
+    assert res["per_class"]["spike"]["fn"] == 1
+
+    # poor_solder: empty_img (1 FP) + boundary_img (1 TP at conf=0.25 & IoU=0.50; 0.2499 ignored) -> TP=1, FP=1, FN=0
+    assert res["per_class"]["poor_solder"]["tp"] == 1
+    assert res["per_class"]["poor_solder"]["fp"] == 1
+    assert res["per_class"]["poor_solder"]["fn"] == 0
+
+
+
+
