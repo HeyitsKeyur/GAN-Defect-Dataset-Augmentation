@@ -259,3 +259,68 @@ def test_tensor_chw_to_pil_rgb_preserves_rgb_and_bgr_attr() -> None:
     assert info["pipeline_steps"][1]["name"] == "Format"
     assert info["pipeline_steps"][1]["attrs"]["bgr"] == 0.0
 
+
+def test_e1_config_parity_with_e0_and_eval_split_cli(tmp_path: Path) -> None:
+    from src.models.baseline_config import BaselineExperimentConfig
+    from scripts import evaluate_detector_test, train_detector_baseline
+
+    repo_root = Path(__file__).resolve().parent.parent
+    e0_cfg = BaselineExperimentConfig.load(repo_root / "configs" / "soldef_baseline_yolov8s.yaml")
+    e1_cfg = BaselineExperimentConfig.load(repo_root / "configs" / "soldef_e1_conventional_aug_yolov8s.yaml")
+
+    assert e0_cfg.model == e1_cfg.model
+    assert e0_cfg.schedule == e1_cfg.schedule
+    assert e0_cfg.data_dir == e1_cfg.data_dir
+    assert e0_cfg.split_manifest_dir == e1_cfg.split_manifest_dir
+    assert e1_cfg.experiment_name == "e1_conventional_aug"
+    assert e1_cfg.output_dir != e0_cfg.output_dir
+    assert e1_cfg.schedule.seed == 42
+    assert e1_cfg.augmentation.mosaic == 0.0
+    assert e1_cfg.augmentation.mixup == 0.0
+    assert e1_cfg.augmentation.copy_paste == 0.0
+    assert e1_cfg.augmentation.erasing == 0.0
+
+    # Verify evaluate_detector_test --split is mandatory and supports both val and test
+    import sys
+    import pytest
+    old_argv = sys.argv
+    try:
+        sys.argv = ["evaluate_detector_test.py", "--weights", "best.pt"]
+        with pytest.raises(SystemExit):
+            evaluate_detector_test.parse_args()
+
+        sys.argv = ["evaluate_detector_test.py", "--weights", "best.pt", "--split", "val"]
+        parsed_val = evaluate_detector_test.parse_args()
+        assert parsed_val.split == "val"
+
+        sys.argv = ["evaluate_detector_test.py", "--weights", "best.pt", "--split", "test"]
+        parsed_test = evaluate_detector_test.parse_args()
+        assert parsed_test.split == "test"
+    finally:
+        sys.argv = old_argv
+
+    # Verify dry-run records config_sha256 in metadata/environment.json
+    dry_out = tmp_path / "e1_dry"
+    try:
+        sys.argv = [
+            "train_detector_baseline.py",
+            "--config",
+            str(repo_root / "configs" / "soldef_e1_conventional_aug_yolov8s.yaml"),
+            "--output-dir",
+            str(dry_out),
+            "--dry-run",
+        ]
+        rc = train_detector_baseline.main()
+        assert rc == 0
+    finally:
+        sys.argv = old_argv
+
+    env_files = list(dry_out.glob("run_*/metadata/environment.json"))
+    assert len(env_files) == 1
+    import json
+    env_meta = json.loads(env_files[0].read_text(encoding="utf-8"))
+    assert "config_hash" in env_meta
+    assert len(env_meta["config_hash"]["resolved_json_sha256"]) == 64
+    assert len(env_meta["config_hash"]["source_yaml_sha256"]) == 64
+
+

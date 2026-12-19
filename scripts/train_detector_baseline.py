@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -167,13 +168,26 @@ def main() -> int:
     config.save_yaml(config_dir / "experiment_config.yaml")
     config.save_json(config_dir / "experiment_config.json")
 
+    resolved_cfg_sha256 = hashlib.sha256(
+        (config_dir / "experiment_config.json").read_bytes()
+    ).hexdigest()
+    source_cfg_sha256 = hashlib.sha256(args.config.read_bytes()).hexdigest()
+
     env_meta = collect_environment_metadata(repo_dir=PROJECT_ROOT)
+    env_meta["config_hash"] = {
+        "resolved_json_sha256": resolved_cfg_sha256,
+        "source_yaml_sha256": source_cfg_sha256,
+        "config_path": str(args.config),
+    }
     env_meta["experiment_args"] = {
         k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()
     }
     with open(metadata_dir / "environment.json", "w", encoding="utf-8") as f:
         json.dump(env_meta, f, indent=2)
-    print(f"[OK] Saved environment metadata (Git SHA: {env_meta['git']['commit_sha'][:8]})")
+    print(
+        f"[OK] Saved environment metadata (Git SHA: {env_meta['git']['commit_sha'][:8]}, "
+        f"Config SHA256: {resolved_cfg_sha256[:12]})"
+    )
 
     # 7. Check for Dry Run
     if args.dry_run:
