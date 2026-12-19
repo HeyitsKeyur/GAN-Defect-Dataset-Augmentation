@@ -197,3 +197,130 @@ def test_colab_verify_helpers_hyp_and_pipeline_inspection() -> None:
     assert len(info["albumentations_ops"]) == 2
     assert info["albumentations_ops"][0]["name"] == "Blur"
     assert info["albumentations_ops"][0]["p"] == 0.01
+
+
+def test_tensor_chw_to_pil_rgb_preserves_rgb_and_bgr_attr() -> None:
+    from scripts.verify_e1_ultralytics_colab import (
+        inspect_ultralytics_pipeline,
+        tensor_chw_to_pil_rgb,
+    )
+
+    class _ArrayBuf:
+        def __init__(self, width: int, height: int, rgb: tuple[int, int, int]) -> None:
+            self._raw = bytes(rgb) * (width * height)
+            self.__array_interface__ = {
+                "shape": (height, width, 3),
+                "strides": (width * 3, 3, 1),
+                "typestr": "|u1",
+                "data": self._raw,
+                "version": 3,
+            }
+
+        def tobytes(self) -> bytes:
+            return self._raw
+
+        def astype(self, _dtype: str) -> "_ArrayBuf":
+            return self
+
+    class _FakeTensor:
+        def permute(self, *_dims: int) -> "_FakeTensor":
+            return self
+
+        def cpu(self) -> "_FakeTensor":
+            return self
+
+        def numpy(self) -> _ArrayBuf:
+            return _ArrayBuf(2, 2, (10, 40, 220))
+
+    pil_img = tensor_chw_to_pil_rgb(_FakeTensor())
+    assert pil_img.mode == "RGB"
+    assert pil_img.size == (2, 2)
+    assert pil_img.getpixel((0, 0)) == (10, 40, 220)
+
+    class RandomFlip:
+        p = 0.5
+        direction = "horizontal"
+
+    class Format:
+        bgr = 0.0
+
+    class Compose:
+        def __init__(self, transforms: list[object]) -> None:
+            self.transforms = transforms
+
+    class MockDataset:
+        transforms = Compose([RandomFlip(), Format()])
+
+    info = inspect_ultralytics_pipeline(MockDataset())
+    assert info["transform_count"] == 2
+    assert info["pipeline_steps"][0]["name"] == "RandomFlip"
+    assert info["pipeline_steps"][0]["attrs"]["p"] == 0.5
+    assert info["pipeline_steps"][0]["attrs"]["direction"] == "horizontal"
+    assert info["pipeline_steps"][1]["name"] == "Format"
+    assert info["pipeline_steps"][1]["attrs"]["bgr"] == 0.0
+
+
+def test_e1_config_parity_with_e0_and_eval_split_cli(tmp_path: Path) -> None:
+    from src.models.baseline_config import BaselineExperimentConfig
+    from scripts import evaluate_detector_test, train_detector_baseline
+
+    repo_root = Path(__file__).resolve().parent.parent
+    e0_cfg = BaselineExperimentConfig.load(repo_root / "configs" / "soldef_baseline_yolov8s.yaml")
+    e1_cfg = BaselineExperimentConfig.load(repo_root / "configs" / "soldef_e1_conventional_aug_yolov8s.yaml")
+
+    assert e0_cfg.model == e1_cfg.model
+    assert e0_cfg.schedule == e1_cfg.schedule
+    assert e0_cfg.data_dir == e1_cfg.data_dir
+    assert e0_cfg.split_manifest_dir == e1_cfg.split_manifest_dir
+    assert e1_cfg.experiment_name == "e1_conventional_aug"
+    assert e1_cfg.output_dir != e0_cfg.output_dir
+    assert e1_cfg.schedule.seed == 42
+    assert e1_cfg.augmentation.mosaic == 0.0
+    assert e1_cfg.augmentation.mixup == 0.0
+    assert e1_cfg.augmentation.copy_paste == 0.0
+    assert e1_cfg.augmentation.erasing == 0.0
+
+    # Verify evaluate_detector_test --split is mandatory and supports both val and test
+    import sys
+    import pytest
+    old_argv = sys.argv
+    try:
+        sys.argv = ["evaluate_detector_test.py", "--weights", "best.pt"]
+        with pytest.raises(SystemExit):
+            evaluate_detector_test.parse_args()
+
+        sys.argv = ["evaluate_detector_test.py", "--weights", "best.pt", "--split", "val"]
+        parsed_val = evaluate_detector_test.parse_args()
+        assert parsed_val.split == "val"
+
+        sys.argv = ["evaluate_detector_test.py", "--weights", "best.pt", "--split", "test"]
+        parsed_test = evaluate_detector_test.parse_args()
+        assert parsed_test.split == "test"
+    finally:
+        sys.argv = old_argv
+
+    # Verify dry-run records config_sha256 in metadata/environment.json
+    dry_out = tmp_path / "e1_dry"
+    try:
+        sys.argv = [
+            "train_detector_baseline.py",
+            "--config",
+            str(repo_root / "configs" / "soldef_e1_conventional_aug_yolov8s.yaml"),
+            "--output-dir",
+            str(dry_out),
+            "--dry-run",
+        ]
+        rc = train_detector_baseline.main()
+        assert rc == 0
+    finally:
+        sys.argv = old_argv
+
+    env_files = list(dry_out.glob("run_*/metadata/environment.json"))
+    assert len(env_files) == 1
+    import json
+    env_meta = json.loads(env_files[0].read_text(encoding="utf-8"))
+    assert "config_hash" in env_meta
+    assert len(env_meta["config_hash"]["resolved_json_sha256"]) == 64
+    assert len(env_meta["config_hash"]["source_yaml_sha256"]) == 64
+
+

@@ -65,18 +65,27 @@ def parse_args() -> argparse.Namespace:
         default="0",
         help="Compute device for evaluation (e.g. '0', 'cpu').",
     )
+    parser.add_argument(
+        "--split",
+        type=str,
+        choices=["val", "test"],
+        required=True,
+        help="Dataset split to evaluate ('val' or 'test'; required to prevent accidental held-out test runs).",
+    )
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
+    eval_split = args.split
+    split_title = "VALIDATION SPLIT" if eval_split == "val" else "HELD-OUT TEST SPLIT"
 
     print("=" * 75)
-    print("SOLDEF_AI HELD-OUT TEST SPLIT EVALUATION (ISOLATED ENTRY POINT)")
+    print(f"SOLDEF_AI {split_title} EVALUATION (ISOLATED ENTRY POINT)")
     print("=" * 75)
     print(f"Checkpoint Weights:     {args.weights}")
     print(f"Confidence Threshold:   {args.conf_threshold} (Frozen from Validation)")
-    print(f"Target Benchmark:       Primary Side-View (Test Partition: 30 images, 62 boxes)")
+    print(f"Target Split:           {eval_split}")
     print("-" * 75)
 
     if not args.weights.is_file():
@@ -92,32 +101,33 @@ def main() -> int:
     output_dir = args.output_dir if args.output_dir else args.weights.parent.parent / "metrics"
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    # Preflight check on Test split
+    # Preflight check on target split
     validator = DetectorDatasetValidator(data_root=data_dir)
-    test_report = validator.validate(splits=["test"])
-    if not test_report.is_valid:
-        print("[ERROR] Test split failed integrity check:", file=sys.stderr)
-        for err in test_report.critical_errors:
+    split_report = validator.validate(splits=[eval_split])
+    if not split_report.is_valid:
+        print(f"[ERROR] {eval_split} split failed integrity check:", file=sys.stderr)
+        for err in split_report.critical_errors:
             print(f"  - {err}", file=sys.stderr)
         return 1
 
-    print(f"[TEST SPLIT OK] 30 images, 62 target annotations verified.")
+    s_stats = split_report.splits[eval_split]
+    print(f"[{eval_split.upper()} SPLIT OK] {s_stats.image_count} images, {s_stats.target_box_count} target annotations verified.")
 
-    # Generate temporary single-split test yaml for Ultralytics
+    # Generate temporary single-split yaml for Ultralytics
     # Note: Ultralytics check_det_dataset schema validation strictly requires both 'train' and 'val' keys
-    test_yaml_path = output_dir / "test_eval_dataset.yaml"
-    test_imgs = (data_dir / "test" / "images").as_posix()
-    test_yaml_lines = [
+    eval_yaml_path = output_dir / f"{eval_split}_eval_dataset.yaml"
+    split_imgs = (data_dir / eval_split / "images").as_posix()
+    eval_yaml_lines = [
         f"path: {data_dir.as_posix()}",
-        f"train: {test_imgs}",  # Schema placeholder: satisfies Ultralytics check_det_dataset requirement
-        f"val: {test_imgs}",    # Evaluation target: evaluated strictly on quarantined test partition
-        f"test: {test_imgs}",   # Explicit test partition reference
+        f"train: {split_imgs}",  # Schema placeholder: satisfies Ultralytics check_det_dataset requirement
+        f"val: {split_imgs}",    # Evaluation target: evaluated strictly on requested split
+        f"test: {split_imgs}",
         f"nc: {config.model.num_classes}",
         "names:",
     ]
     for cid, cname in config.model.names.items():
-        test_yaml_lines.append(f"  {cid}: {cname}")
-    test_yaml_path.write_text("\n".join(test_yaml_lines), encoding="utf-8")
+        eval_yaml_lines.append(f"  {cid}: {cname}")
+    eval_yaml_path.write_text("\n".join(eval_yaml_lines), encoding="utf-8")
 
     try:
         from ultralytics import YOLO
@@ -125,16 +135,16 @@ def main() -> int:
         print("[ERROR] Ultralytics is not installed. Please install: pip install ultralytics", file=sys.stderr)
         return 1
 
-    print("[EVALUATION] Loading model and running inference on quarantined test split...")
+    print(f"[EVALUATION] Loading model and running inference on {eval_split} split...")
     model = YOLO(str(args.weights))
     eval_results = model.val(
-        data=str(test_yaml_path),
-        split="val",  # Points to test split in test_eval_dataset.yaml
+        data=str(eval_yaml_path),
+        split="val",  # Points to target split in eval_yaml_path
         imgsz=config.schedule.image_size,
         conf=args.conf_threshold,
         device=args.device,
         project=str(output_dir.parent),
-        name="test_evaluation",
+        name=f"{eval_split}_evaluation",
         exist_ok=True,
     )
 
@@ -167,7 +177,7 @@ def main() -> int:
 
     summary = MetricsCollector.build_summary_report(
         experiment_name=config.experiment_name,
-        split_name="test",
+        split_name=eval_split,
         map50=map50,
         map50_95=map50_95,
         mean_p=mean_p,
@@ -176,15 +186,23 @@ def main() -> int:
         class_metrics=class_metrics,
     )
 
-    summary.save_json(output_dir / "test_metrics.json")
-    summary.save_csv(output_dir / "test_per_class_metrics.csv")
+    summary.save_json(output_dir / f"{eval_split}_metrics.json")
+    summary.save_csv(output_dir / f"{eval_split}_per_class_metrics.csv")
 
     print("-" * 75)
-    print(f"[TEST EVALUATION COMPLETE] Results exported to: {output_dir}")
-    print(f"  mAP@0.50:      {map50:.4f}")
-    print(f"  mAP@0.50:0.95: {map50_95:.4f}")
-    print(f"  Mean Precision:{mean_p:.4f}")
-    print(f"  Mean Recall:   {mean_r:.4f}")
+    print(f"[{eval_split.upper()} EVALUATION COMPLETE] Results exported to: {output_dir}")
+    print(f"  mAP@0.50:      {summary.map50:.4f}")
+    print(f"  mAP@0.50:0.95: {summary.map50_95:.4f}")
+    print(f"  Mean Precision:{summary.mean_precision:.4f}")
+    print(f"  Mean Recall:   {summary.mean_recall:.4f}")
+    print(f"  Mean F1:       {summary.mean_f1:.4f}")
+    print("  Per-Class Breakdown:")
+    for cname, cm in summary.classes.items():
+        print(
+            f"    - {cname:12s} (n={cm.support_instances:2d}): "
+            f"P={cm.precision:.4f}, R={cm.recall:.4f}, F1={cm.f1_score:.4f}, "
+            f"mAP50={cm.ap50:.4f}, mAP50-95={cm.ap50_95:.4f}"
+        )
     print("=" * 75)
     return 0
 
