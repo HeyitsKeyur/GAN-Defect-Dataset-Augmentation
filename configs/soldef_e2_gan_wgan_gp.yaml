@@ -1,0 +1,66 @@
+# SolDef_AI Primary Side-View E2 Class-Conditional WGAN-GP Configuration
+# Training data: strictly the 225 clean single-box Train patches (no Val/Test access)
+experiment_name: e2_wgan_gp_128
+dataset_name: soldef
+benchmark_name: primary_side_view
+
+dataset:
+  patch_manifest_csv: outputs/preprocessing/soldef/phase_d/metadata/patch_manifest.csv
+  patches_images_dir: outputs/preprocessing/soldef/phase_d/patches/images
+  patches_labels_dir: outputs/preprocessing/soldef/phase_d/patches/labels
+  source_split: train
+  single_box_only: true
+  image_size: 128
+  resize_resample: bicubic
+  horizontal_flip_prob: 0.5
+  internal_val_group_fraction: 0.15
+  class_to_id:
+    exc_solder: 0
+    spike: 1
+    poor_solder: 2
+  sampling_strategy: sqrt_temperature
+  sampling_probabilities:
+    exc_solder: 0.423078
+    spike: 0.362594
+    poor_solder: 0.214329
+
+model:
+  architecture: projection_wgan_gp
+  image_size: 128
+  num_classes: 3
+  latent_dim: 128
+  class_embed_dim: 64
+  gen_base_channels: 32
+  gen_max_channels: 512
+  critic_base_channels: 32
+  critic_max_channels: 512
+  upsample_mode: nearest
+  critic_norm: groupnorm1
+
+training:
+  optimizer: Adam
+  lr_g: 0.0001
+  lr_d: 0.0001
+  beta1: 0.0
+  beta2: 0.9
+  batch_size: 16
+  fallback_batch_size: 8
+  n_critic: 5
+  lambda_gp: 10.0
+  total_gen_steps: 4000
+  pilot_gen_steps: 1500
+  checkpoint_every_steps: 500
+  ema_decay: 0.999
+  use_amp: false
+  seed: 42
+  deterministic: true
+  num_workers: 2
+
+diffaugment:
+  enabled: true
+  translate_ratio: 0.10
+  brightness: 0.15
+  contrast: 0.15
+  saturation: 0.15
+  use_cutout: false
+  use_hue: false
