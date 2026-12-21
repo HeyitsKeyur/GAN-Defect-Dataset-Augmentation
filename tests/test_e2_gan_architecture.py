@@ -126,7 +126,7 @@ def test_generator_shape_range_conditioning_and_grad() -> None:
     out0 = gen(z, y0)
     out1 = gen(z, y1)
     assert out0.shape == (4, 3, 128, 128)
-    assert float(out0.min()) >= -1.0 and float(out0.max()) <= 1.0
+    assert float(out0.detach().min()) >= -1.0 and float(out0.detach().max()) <= 1.0
     assert not torch.allclose(out0, out1)
 
     loss = out0.mean()
@@ -308,10 +308,11 @@ def test_checkpoint_rng_cpu_coercion_and_worker_flip_reproducibility(tmp_path: P
         scale_factor=1.0,
         patch_bbox_area_ratio=0.3,
     )
-    ds = SolDefCleanPatchDataset([rec, rec, rec, rec], image_size=64, horizontal_flip_prob=0.5)
     for nw in (0, 2):
-        dl1 = build_gan_dataloader(ds, batch_size=2, num_workers=nw, seed=42)
-        dl2 = build_gan_dataloader(ds, batch_size=2, num_workers=nw, seed=42)
+        ds1 = SolDefCleanPatchDataset([rec, rec, rec, rec], image_size=64, horizontal_flip_prob=0.5, seed=42)
+        ds2 = SolDefCleanPatchDataset([rec, rec, rec, rec], image_size=64, horizontal_flip_prob=0.5, seed=42)
+        dl1 = build_gan_dataloader(ds1, batch_size=2, num_workers=nw, seed=42)
+        dl2 = build_gan_dataloader(ds2, batch_size=2, num_workers=nw, seed=42)
         b1 = next(iter(dl1))[0]
         b2 = next(iter(dl2))[0]
         assert torch.allclose(b1, b2)
