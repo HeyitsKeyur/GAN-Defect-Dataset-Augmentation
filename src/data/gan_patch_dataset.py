@@ -221,17 +221,23 @@ try:
             self.resize_resample = resize_resample
             self.horizontal_flip_prob = horizontal_flip_prob
             self.seed = seed
+            self._main_gen = torch.Generator().manual_seed(seed)
 
         def __len__(self) -> int:
             return len(self.records)
 
         def __getitem__(self, index: int) -> tuple[torch.Tensor, int, dict[str, Any]]:
             rec = self.records[index]
-            # Use PyTorch per-worker RNG so DataLoader workers draw independent flip sequences
-            do_flip = (
-                self.horizontal_flip_prob > 0.0
-                and float(torch.rand(1).item()) < self.horizontal_flip_prob
-            )
+            # Use per-worker torch RNG when num_workers > 0; dataset-local generator when num_workers == 0
+            worker_info = torch.utils.data.get_worker_info()
+            if self.horizontal_flip_prob > 0.0:
+                if worker_info is None:
+                    rand_val = float(torch.rand(1, generator=self._main_gen).item())
+                else:
+                    rand_val = float(torch.rand(1).item())
+                do_flip = rand_val < self.horizontal_flip_prob
+            else:
+                do_flip = False
             pil_im = preprocess_pil_patch(
                 rec.image_path,
                 target_size=self.image_size,
