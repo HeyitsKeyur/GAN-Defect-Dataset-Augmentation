@@ -216,8 +216,8 @@ def test_diffaugment_shape_range_grad_and_consistency() -> None:
     aug_real, aug_fake = apply_consistent_diffaugment(real, fake, policy)
     assert aug_real.shape == (4, 3, 128, 128)
     assert aug_fake.shape == (4, 3, 128, 128)
-    assert float(aug_real.min()) >= -1.0 and float(aug_real.max()) <= 1.0
-    assert float(aug_fake.min()) >= -1.0 and float(aug_fake.max()) <= 1.0
+    assert float(aug_real.detach().min()) >= -1.0 and float(aug_real.detach().max()) <= 1.0
+    assert float(aug_fake.detach().min()) >= -1.0 and float(aug_fake.detach().max()) <= 1.0
 
     aug_fake.mean().backward()
     assert fake.grad is not None
@@ -244,6 +244,10 @@ def test_gan_checkpoint_save_load_roundtrip(tmp_path: Path) -> None:
     loss.backward()
     opt_g.step()
 
+    torch.manual_seed(99)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(99)
+
     ckpt_path = tmp_path / "ckpt_step_1.pt"
     save_gan_checkpoint(
         path=ckpt_path,
@@ -258,6 +262,13 @@ def test_gan_checkpoint_save_load_roundtrip(tmp_path: Path) -> None:
         dataset_metadata={"clean_patches": 225},
         repo_dir=REPO_ROOT,
     )
+    expected_cpu_seq = torch.randn(4)
+    expected_cuda_seq = torch.randn(4, device="cuda") if torch.cuda.is_available() else None
+
+    # Perturb RNGs before reload
+    torch.manual_seed(1234)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(1234)
 
     gen2 = ConditionalGenerator(image_size=128)
     gen_ema2 = ConditionalGenerator(image_size=128)
@@ -266,6 +277,11 @@ def test_gan_checkpoint_save_load_roundtrip(tmp_path: Path) -> None:
     opt_d2 = torch.optim.Adam(critic2.parameters(), lr=cfg.training.lr_d, betas=(cfg.training.beta1, cfg.training.beta2))
 
     loaded = load_gan_checkpoint(ckpt_path, gen2, critic2, opt_g2, opt_d2, gen_ema2, restore_rng=True)
+    restored_cpu_seq = torch.randn(4)
+    assert torch.equal(expected_cpu_seq, restored_cpu_seq)
+    if expected_cuda_seq is not None:
+        restored_cuda_seq = torch.randn(4, device="cuda")
+        assert torch.equal(expected_cuda_seq, restored_cuda_seq)
     assert loaded["step"] == 1
     assert loaded["dataset_metadata"]["clean_patches"] == 225
     assert loaded["config"]["experiment_name"] == "e2_wgan_gp_128"
@@ -295,24 +311,28 @@ def test_checkpoint_rng_cpu_coercion_and_worker_flip_reproducibility(tmp_path: P
     im.putpixel((0, 0), (255, 0, 0))
     im.save(img_path)
 
-    rec = CleanPatchRecord(
-        crop_id="p1",
-        image_path=img_path,
-        label_path=tmp_path / "p1.txt",
-        source_stem="s1",
-        group_id="g1",
-        split="train",
-        target_class="spike",
-        class_id=1,
-        crop_extent=256,
-        scale_factor=1.0,
-        patch_bbox_area_ratio=0.3,
-    )
+    recs = [
+        CleanPatchRecord(
+            crop_id=f"p{i}",
+            image_path=img_path,
+            label_path=tmp_path / f"p{i}.txt",
+            source_stem="s1",
+            group_id="g1",
+            split="train",
+            target_class=["exc_solder", "spike", "poor_solder", "spike"][i],
+            class_id=[0, 1, 2, 1][i],
+            crop_extent=256,
+            scale_factor=1.0,
+            patch_bbox_area_ratio=0.3,
+        )
+        for i in range(4)
+    ]
     for nw in (0, 2):
-        ds1 = SolDefCleanPatchDataset([rec, rec, rec, rec], image_size=64, horizontal_flip_prob=0.5, seed=42)
-        ds2 = SolDefCleanPatchDataset([rec, rec, rec, rec], image_size=64, horizontal_flip_prob=0.5, seed=42)
+        ds1 = SolDefCleanPatchDataset(recs, image_size=64, horizontal_flip_prob=0.5, seed=42)
+        ds2 = SolDefCleanPatchDataset(recs, image_size=64, horizontal_flip_prob=0.5, seed=42)
         dl1 = build_gan_dataloader(ds1, batch_size=2, num_workers=nw, seed=42)
         dl2 = build_gan_dataloader(ds2, batch_size=2, num_workers=nw, seed=42)
-        b1 = next(iter(dl1))[0]
-        b2 = next(iter(dl2))[0]
+        b1, y1, _ = next(iter(dl1))
+        b2, y2, _ = next(iter(dl2))
+        assert torch.equal(y1, y2)
         assert torch.allclose(b1, b2)
